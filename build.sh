@@ -23,7 +23,7 @@ out=${1:-"$project_dir/build"}
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
 bundle="$out/Lockin Alerts.app"
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 (cd "$project_dir" && CGO_ENABLED=0 go build -trimpath -o "$out/lockin" .)
 (cd "$project_dir" && \
     MACOSX_DEPLOYMENT_TARGET=12.0 CGO_ENABLED=1 \
@@ -31,6 +31,7 @@ mkdir -p "$bundle/Contents/MacOS"
     CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=12.0" \
     go build -trimpath -o "$bundle/Contents/MacOS/lockin-notify" ./cmd/lockin-notify)
 cp "$project_dir/packaging/LockinAlerts-Info.plist" "$bundle/Contents/Info.plist"
+cp "$project_dir/assets/lockin-icon.icns" "$bundle/Contents/Resources/lockin-icon.icns"
 /usr/bin/codesign --force --sign - --identifier local.lockin.notifications "$bundle"
 /usr/bin/codesign --verify --strict "$bundle"
 printf 'Built %s\nBuilt and locally signed %s\n' "$out/lockin" "$bundle"

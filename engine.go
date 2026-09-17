@@ -24,7 +24,8 @@ type State struct {
 	// in any timezone. One-time occurrences have a zero expiry and stay recorded.
 	// Keeping this separate from sessions prevents config edits resurrecting an
 	// already completed occurrence or replacing its original deadline.
-	Occurrences map[string]time.Time `json:"occurrences,omitempty"`
+	Occurrences        map[string]time.Time `json:"occurrences,omitempty"`
+	AlertsIgnoredUntil time.Time            `json:"alerts_ignored_until,omitzero"`
 }
 
 // Advance catches active windows after sleep/restart, without replaying windows

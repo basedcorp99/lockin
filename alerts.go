@@ -74,6 +74,7 @@ type AlertStatus struct {
 	Permission    string     `json:"permission"`
 	LastCheck     *time.Time `json:"last_check,omitempty"`
 	NextCheck     *time.Time `json:"next_check,omitempty"`
+	IgnoredUntil  *time.Time `json:"ignored_until,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	DeliveryError string     `json:"delivery_error,omitempty"`
 	LastMatch     *bool      `json:"last_match,omitempty"`
@@ -166,6 +167,19 @@ func (m *AlertManager) refresh(state State, now time.Time) {
 		next := m.next
 		m.status.NextCheck = &next
 	}
+	ignored := now.Before(state.AlertsIgnoredUntil)
+	m.status.IgnoredUntil = nil
+	if ignored {
+		until := state.AlertsIgnoredUntil
+		m.status.IgnoredUntil = &until
+		if m.offer != nil || m.cancel != nil {
+			m.invalidate()
+		}
+		m.next = until
+		if !blocked {
+			m.status.NextCheck = &until
+		}
+	}
 	if m.offer != nil && !now.Before(m.expires) {
 		m.offer = nil
 		m.acknowledged = false
@@ -177,7 +191,7 @@ func (m *AlertManager) refresh(state State, now time.Time) {
 			m.cancel()
 			m.cancel = nil
 		}
-		if blocked || result.generation != m.generation {
+		if blocked || ignored || result.generation != m.generation {
 			return
 		}
 		if result.err != nil {
@@ -277,6 +291,16 @@ func (m *AlertManager) Start(state State, now time.Time, id string) (time.Durati
 	return m.config.duration, nil
 }
 
+func (m *AlertManager) Ignore(state State, now time.Time, id string) (time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refresh(state, now)
+	if m.offer == nil || id == "" || m.offer.ID != id {
+		return time.Time{}, errors.New("this reminder is no longer available")
+	}
+	return now.Add(time.Hour), nil
+}
+
 func (m *AlertManager) Consume(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -298,6 +322,10 @@ func (m *AlertManager) Status() AlertStatus {
 	if status.NextCheck != nil {
 		v := *status.NextCheck
 		status.NextCheck = &v
+	}
+	if status.IgnoredUntil != nil {
+		v := *status.IgnoredUntil
+		status.IgnoredUntil = &v
 	}
 	if status.LastMatch != nil {
 		v := *status.LastMatch

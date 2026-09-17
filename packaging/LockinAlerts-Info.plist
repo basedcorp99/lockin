@@ -12,6 +12,8 @@
 	<string>lockin-notify</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.lockin.notifications</string>
+	<key>CFBundleIconFile</key>
+	<string>lockin-icon.icns</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>

@@ -179,6 +179,136 @@ func TestNotificationActionPersistenceFailureDoesNotConsumeOffer(t *testing.T) {
 	}
 }
 
+func TestNotificationIgnorePausesSamplingAcrossReloadAndRestart(t *testing.T) {
+	manager, state, now := alertTestManager(t)
+	manager.sample = func(context.Context, int, Policy) (bool, error) { return true, nil }
+	offer := offerFromTestSample(t, manager, state, now.Add(time.Minute))
+	path := filepath.Join(t.TempDir(), "state.json")
+	svc := service{
+		state: state, alerts: manager, firewall: &observedEnforcement{},
+		persist: func(s State) error { return saveJSON(path, s) },
+	}
+	clicked := now.Add(time.Minute + 2*time.Second)
+	deadline := clicked.Add(time.Hour)
+	result := svc.handle(request{Command: "notification-ignore", AlertID: offer.ID}, clicked)
+	if result.Error != "" || !result.AlertsClear || result.Alerts.IgnoredUntil == nil || !result.Alerts.IgnoredUntil.Equal(deadline) {
+		t.Fatalf("ignore failed to clear reminder and expose its deadline: %+v", result)
+	}
+	for _, command := range []string{"notification-ignore", "notification-start"} {
+		if result := svc.handle(request{Command: command, AlertID: offer.ID}, clicked.Add(time.Second)); result.Error == "" {
+			t.Fatalf("consumed reminder still accepted %s", command)
+		}
+	}
+	cfg := state.Config
+	cfg.Alerts = &AlertConfig{Enabled: true, Interval: "2h"}
+	if result := svc.handle(request{Command: "reload", Config: &cfg}, clicked.Add(time.Minute)); result.Error != "" {
+		t.Fatal(result.Error)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored State
+	if err := decodeStrict(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	manager = NewAlertManager(501)
+	manager.Configure(restored.Config, clicked.Add(2*time.Minute))
+	started := make(chan struct{}, 2)
+	manager.sample = func(context.Context, int, Policy) (bool, error) {
+		started <- struct{}{}
+		return true, nil
+	}
+	svc.state, svc.alerts = restored, manager
+	for _, at := range []time.Time{clicked.Add(2 * time.Minute), deadline.Add(-time.Nanosecond)} {
+		result := svc.handle(request{Command: "notification-poll", Permission: "authorized"}, at)
+		if result.Error != "" || result.Alert != nil || result.Alerts.LastCheck != nil ||
+			result.Alerts.NextCheck == nil || !result.Alerts.NextCheck.Equal(deadline) || len(result.State.Sessions) != 0 {
+			t.Fatalf("pause lost after reload/restart or created a session: %+v", result)
+		}
+		select {
+		case <-started:
+			t.Fatal("detector sampled before the ignore deadline")
+		default:
+		}
+	}
+	svc.handle(request{Command: "status"}, deadline)
+	awaitAlertSample(t, manager)
+	select {
+	case <-started:
+	default:
+		t.Fatal("sampling did not resume at the one-hour boundary")
+	}
+	result = svc.handle(request{Command: "notification-poll", Permission: "authorized"}, deadline.Add(time.Second))
+	if result.Error != "" || result.Alert == nil || result.Alerts.IgnoredUntil != nil {
+		t.Fatalf("reminders did not resume after one hour: %+v", result)
+	}
+}
+
+func TestNotificationIgnoreCannotBypassValidationOrPersistence(t *testing.T) {
+	for _, failure := range []string{"wrong-id", "expired", "session", "persistence"} {
+		t.Run(failure, func(t *testing.T) {
+			manager, state, now := alertTestManager(t)
+			manager.sample = func(context.Context, int, Policy) (bool, error) { return true, nil }
+			offer := offerFromTestSample(t, manager, state, now.Add(time.Minute))
+			clicked := now.Add(62 * time.Second)
+			id := offer.ID
+			switch failure {
+			case "wrong-id":
+				id = "not-the-offer"
+			case "expired":
+				clicked = now.Add(2 * time.Minute)
+			case "session":
+				if err := StartManual(&state, clicked, time.Hour); err != nil {
+					t.Fatal(err)
+				}
+			}
+			original := cloneState(state)
+			fw := &observedEnforcement{}
+			svc := service{
+				state: state, alerts: manager, firewall: fw,
+				persist: func(State) error {
+					if failure == "persistence" {
+						return errors.New("disk full")
+					}
+					return nil
+				},
+			}
+			result := svc.handle(request{Command: "notification-ignore", AlertID: id}, clicked)
+			if result.Error == "" || !svc.state.AlertsIgnoredUntil.IsZero() || !reflect.DeepEqual(svc.state.Sessions, original.Sessions) {
+				t.Fatalf("rejected ignore changed state: %+v", result)
+			}
+			if failure == "session" && len(fw.policies) != 1 {
+				t.Fatal("ignore loosened an active session")
+			}
+			if failure == "persistence" {
+				if _, err := manager.Ignore(state, clicked, offer.ID); err != nil {
+					t.Fatalf("failed persistence consumed the offer: %v", err)
+				}
+			}
+			if failure == "expired" {
+				awaitAlertSample(t, manager)
+			}
+		})
+	}
+}
+
+func TestIgnoredAlertsDoNotSuppressScheduledEnforcement(t *testing.T) {
+	manager, state, now := alertTestManager(t)
+	state.AlertsIgnoredUntil = now.Add(time.Hour)
+	state.Config.Schedules = []Schedule{{
+		ID: "during-ignore", From: now.Add(time.Minute).Format(time.RFC3339),
+		Until: now.Add(5 * time.Minute).Format(time.RFC3339),
+	}}
+	fw := &observedEnforcement{}
+	svc := service{state: state, alerts: manager, firewall: fw, persist: func(State) error { return nil }}
+	result := svc.handle(request{Command: "status"}, now.Add(time.Minute))
+	if result.Error != "" || len(fw.policies) != 1 || len(result.State.Sessions) != 1 ||
+		result.State.Sessions[0].Kind != "schedule" || result.Alerts.LastCheck != nil {
+		t.Fatalf("ignored reminders affected scheduled enforcement: %+v", result)
+	}
+}
+
 func TestReloadTightensActiveBlocklistDurablyWithoutResettingBreak(t *testing.T) {
 	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
 	state := State{Config: Config{Mode: "blocklist", Hosts: []string{"example.com"}, Timezone: "UTC"}}

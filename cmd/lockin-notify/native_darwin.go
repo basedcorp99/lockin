@@ -115,6 +115,7 @@ func goNativeComplete(token C.ulonglong, value, errorText *C.char) {
 }
 
 //export goNativeAction
-func goNativeAction(id *C.char) {
-	handoffAction(C.GoString(id))
+func goNativeAction(id, action *C.char) {
+	// Copy both strings before returning; native callback memory cannot escape.
+	handoffAction(actionEvent{alertID: C.GoString(id), actionID: C.GoString(action)})
 }

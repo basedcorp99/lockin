@@ -1,5 +1,7 @@
 # lockin
 
+<img src="assets/lockin-icon.png" alt="Lockin: silver-grey padlock on a charcoal tile" width="128" height="128">
+
 A macOS focus blocker written in Go. One JSON configuration, one CLI, and a root launchd daemon. No app window, menu bar item, browser extension, account, or external Go dependencies.
 
 - Manual sessions with durations such as `30s`, `90m`, or `1h30m`.
@@ -8,7 +10,7 @@ A macOS focus blocker written in Go. One JSON configuration, one CLI, and a root
 - One emergency break per manual session or scheduled occurrence, lasting at most **three minutes**.
 - No stop, shorten, or reset command.
 - Active restrictions, deadlines, and break usage survive daemon restarts and reboots. Configuration reloads cannot loosen a running session.
-- Optional connection-based reminders while unlocked, with a native **Start lock-in** notification action.
+- Optional connection-based reminders while unlocked, with native actions to start a lock-in or ignore reminders for one hour.
 
 ## Install
 
@@ -226,13 +228,20 @@ At the interval, the daemon takes a bounded snapshot of the **installed owner's*
 
 The unprivileged helper checks the daemon for notification work every 15 seconds; those small IPC checks are **not network-connection scans**. Sampling itself remains at the configured interval. Only one scan runs at a time, outside the blocking control loop.
 
-### Starting from the notification
+### Notification actions
 
-The native notification includes an explicit duration-labelled **Start lock-in** action; macOS may put it under **Options**. Merely clicking the notification body does not start a session.
+The native notification offers two actions in this order; macOS may put them under **Options**:
 
-The daemon rechecks the offered action before starting: alerts must still be enabled, no session may be active, and the offer must be current and unused. A configuration reload, daemon restart, expiry, or another session invalidates an old offer. The button cannot start an arbitrary duration or bypass existing session rules.
+1. **Start 1-hour lock-in** starts a normal manual session with the usual single emergency break. This is the default label for `session_duration: "1h"`; a configured duration is still supported and is reflected in the button label.
+2. **Ignore for 1 hour** pauses the actual connection detector for one hour, not just notification delivery. No connection scans or reminders occur during the pause, and any in-flight scan's result is discarded. The pause survives daemon restarts and configuration reloads. It does not start, stop, shorten, or otherwise change manual sessions or schedules.
 
-Only one current reminder is retained. Starting a session or disabling alerts clears it on the helper's next poll. Clicking a valid action commits a normal manual session with the usual single emergency break. Errors are reported rather than silently replacing a running session.
+Clicking the notification body or dismissing it performs neither action.
+
+The daemon rechecks either offered action before applying it: alerts must still be enabled, no session may be active, and the offer must be current and unused. A configuration reload, daemon restart, expiry, another session, or either accepted action invalidates an old offer. Stale or repeated clicks do not change state. The start button cannot start an arbitrary duration or bypass existing session rules.
+
+Only one current reminder is retained. Starting a session, ignoring reminders, or disabling alerts clears it on the helper's next poll. Errors are reported rather than silently replacing a running session.
+
+`lockin alerts status` reports `ignored_until` while reminders are paused and `next_check` for the next scheduled detector check. The detector cannot check before the ignore deadline; normal session suppression and alert settings still apply.
 
 ### Background helper and permissions
 

@@ -50,13 +50,18 @@ type deliveryRecord struct {
 	Error string `json:"error,omitempty"`
 }
 
-var actionEvents = make(chan string, 16)
+type actionEvent struct {
+	alertID  string
+	actionID string
+}
+
+var actionEvents = make(chan actionEvent, 16)
 var helperDone = make(chan struct{})
 
-func handoffAction(id string) {
+func handoffAction(event actionEvent) {
 	go func() {
 		select {
-		case actionEvents <- id:
+		case actionEvents <- event:
 		case <-helperDone:
 		}
 	}()
@@ -124,7 +129,7 @@ func denied(err error, reply response) bool {
 
 func showResult(ctx context.Context, text string) {
 	if err := nativeResult(ctx, text); err != nil {
-		log.Printf("cannot display session result: %v", err)
+		log.Printf("cannot display notification result: %v", err)
 	}
 }
 
@@ -147,6 +152,23 @@ func startSession(ctx context.Context, id string) {
 	if reply.EnforcementError != "" {
 		log.Printf("session enforcement failed: %s", reply.EnforcementError)
 		showResult(ctx, "The session was saved, but enforcement needs attention: "+reply.EnforcementError)
+	}
+}
+
+func ignoreReminders(ctx context.Context, id string) {
+	reply, err := exchange(ctx, request{Command: "notification-ignore", AlertID: id})
+	nativeClear()
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		log.Printf("ignore action transport failed: %v", err)
+		showResult(ctx, "Could not confirm that reminders were paused for 1 hour. Check lockin alerts status before trying again.")
+		return
+	}
+	if reply.Error != "" {
+		log.Printf("ignore action rejected: %s", reply.Error)
+		showResult(ctx, "Could not ignore reminders for 1 hour: "+reply.Error)
 	}
 }
 
@@ -212,8 +234,16 @@ func coordinate(ctx context.Context, recordPath string, record deliveryRecord) {
 		select {
 		case <-ctx.Done():
 			return
-		case id := <-actionEvents:
-			startSession(ctx, id)
+		case event := <-actionEvents:
+			if event.alertID == "" {
+				continue
+			}
+			switch event.actionID {
+			case "start-session":
+				startSession(ctx, event.alertID)
+			case "ignore-hour":
+				ignoreReminders(ctx, event.alertID)
+			}
 		case <-ticker.C:
 			if !poll() {
 				return

@@ -146,6 +146,12 @@ func (s *service) handle(req request, now time.Time) response {
 					err = StartManual(&next, now, duration)
 				}
 			}
+		case "notification-ignore":
+			if s.alerts == nil {
+				err = errors.New("alerts are unavailable")
+			} else {
+				next.AlertsIgnoredUntil, err = s.alerts.Ignore(s.state, now, req.AlertID)
+			}
 		case "reload":
 			if req.Config == nil {
 				err = errors.New("reload requires configuration")
@@ -163,7 +169,7 @@ func (s *service) handle(req request, now time.Time) response {
 				if req.Command == "reload" {
 					s.alerts.Configure(s.state.Config, now)
 				}
-				if req.Command == "notification-start" {
+				if req.Command == "notification-start" || req.Command == "notification-ignore" {
 					s.alerts.Consume(req.AlertID)
 				}
 			}

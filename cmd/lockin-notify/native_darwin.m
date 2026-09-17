@@ -82,13 +82,15 @@ static void Authorize(void) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
  didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))completionHandler {
-    // Ordinary clicks and dismissals must never start a session. The persisted userInfo
-    // survives helper relaunch; the daemon, not the helper, authorizes this offer.
-    if ([response.actionIdentifier isEqualToString:@"start-session"] &&
+    // Ordinary clicks and dismissals must never start a session or pause reminders.
+    // The persisted userInfo survives helper relaunch; the daemon authorizes this offer.
+    NSString *actionID = response.actionIdentifier;
+    if (([actionID isEqualToString:@"start-session"] ||
+         [actionID isEqualToString:@"ignore-hour"]) &&
         [response.notification.request.identifier isEqualToString:ReminderID]) {
         id offerID = response.notification.request.content.userInfo[@"alert_id"];
         if ([offerID isKindOfClass:[NSString class]] && [offerID length] > 0) {
-            goNativeAction((char *)[offerID UTF8String]);
+            goNativeAction((char *)[offerID UTF8String], (char *)[actionID UTF8String]);
         }
     }
     completionHandler();
@@ -175,10 +177,12 @@ void lockin_native_reminder(unsigned long long token, const char *offer_id,
             ClearReminder();
             // Unique categories keep an old notice from acquiring a newer offer's title.
             NSString *categoryID = [@"lockin-start-" stringByAppendingString:offerID];
-            UNNotificationAction *action = [UNNotificationAction actionWithIdentifier:@"start-session"
+            UNNotificationAction *startAction = [UNNotificationAction actionWithIdentifier:@"start-session"
                 title:title options:UNNotificationActionOptionNone];
+            UNNotificationAction *ignoreAction = [UNNotificationAction actionWithIdentifier:@"ignore-hour"
+                title:@"Ignore for 1 hour" options:UNNotificationActionOptionNone];
             UNNotificationCategory *category = [UNNotificationCategory categoryWithIdentifier:categoryID
-                actions:@[action] intentIdentifiers:@[] options:UNNotificationCategoryOptionNone];
+                actions:@[startAction, ignoreAction] intentIdentifiers:@[] options:UNNotificationCategoryOptionNone];
             [center setNotificationCategories:[NSSet setWithObject:category]];
             UNMutableNotificationContent *content = [[[UNMutableNotificationContent alloc] init] autorelease];
             content.title = @"Lockin";
@@ -207,13 +211,13 @@ void lockin_native_result(unsigned long long token, const char *message) {
         NSString *body = [NSString stringWithUTF8String:message];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!body.length) {
-                Complete(token, nil, Failure(@"Empty session result"));
+                Complete(token, nil, Failure(@"Empty notification result"));
                 return;
             }
             UNMutableNotificationContent *content = [[[UNMutableNotificationContent alloc] init] autorelease];
-            content.title = @"Lockin session";
+            content.title = @"Lockin";
             content.body = body;
-            // No category or userInfo: result notifications can never start sessions.
+            // No category or userInfo: results can never start sessions or pause reminders.
             UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:ResultID
                 content:content trigger:nil];
             [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request
