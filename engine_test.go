@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,6 +89,18 @@ func TestConfigStrictnessAndHostNormalization(t *testing.T) {
 	}
 	if cfg, err := ParseConfig([]byte(`{"mode":"allowlist","hosts":[]}`)); err != nil || len(cfg.Hosts) != 0 {
 		t.Fatalf("empty allowlist must be accepted: %+v, %v", cfg, err)
+	}
+}
+
+func TestConfigParseErrorsReportSourceLocation(t *testing.T) {
+	trailingComma := []byte("{\n  \"mode\": \"blocklist\",\n  \"hosts\": [\"example.com\"],\n  \"domain_pf\": {\n    \"enabled\": false,\n    \"exclude\": [],\n  }\n}\n")
+	if _, err := ParseConfig(trailingComma); err == nil || !strings.Contains(err.Error(), "line 6, column 18: trailing comma before }") {
+		t.Fatalf("trailing-comma error = %v", err)
+	}
+
+	unknownField := []byte("{\n  \"mode\": \"blocklist\",\n  \"hosts\": [\"example.com\"],\n  \"domain_pf\": {\n    \"enabled\": false,\n    \"exclude\": [],\n    \"typo\": true\n  }\n}\n")
+	if _, err := ParseConfig(unknownField); err == nil || !strings.Contains(err.Error(), `line 7, column 5: json: unknown field "typo"`) {
+		t.Fatalf("unknown-field error = %v", err)
 	}
 }
 

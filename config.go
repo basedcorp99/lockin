@@ -58,14 +58,17 @@ func ParseConfig(data []byte) (Config, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&cfg); err != nil {
-		return Config{}, fmt.Errorf("parse config: %w", err)
+		return Config{}, configParseError(data, err)
 	}
+	extraOffset := decoder.InputOffset()
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return Config{}, fmt.Errorf("config must contain exactly one JSON object")
+			offset := configNextValueOffset(data, extraOffset)
+			line, column := configLineColumn(data, offset)
+			return Config{}, fmt.Errorf("parse config at line %d, column %d: config must contain exactly one JSON object", line, column)
 		}
-		return Config{}, fmt.Errorf("trailing config data: %w", err)
+		return Config{}, configParseError(data, err)
 	}
 	if err := ValidateConfig(cfg); err != nil {
 		return Config{}, err
@@ -94,6 +97,88 @@ func ParseConfig(data []byte) (Config, error) {
 		cfg.DomainPF = &domainPF
 	}
 	return cfg, nil
+}
+
+func configParseError(data []byte, err error) error {
+	var offset int64
+	detail := err.Error()
+	switch typed := err.(type) {
+	case *json.SyntaxError:
+		offset = typed.Offset
+		index := int(offset) - 1
+		if index >= 0 && index < len(data) && (data[index] == '}' || data[index] == ']') {
+			for previous := index - 1; previous >= 0; previous-- {
+				if data[previous] == ' ' || data[previous] == '\t' || data[previous] == '\r' || data[previous] == '\n' {
+					continue
+				}
+				if data[previous] == ',' {
+					offset = int64(previous + 1)
+					detail = fmt.Sprintf("trailing comma before %c", data[index])
+				}
+				break
+			}
+		}
+	case *json.UnmarshalTypeError:
+		offset = typed.Offset
+	default:
+		const unknownField = `json: unknown field "`
+		if strings.HasPrefix(detail, unknownField) && strings.HasSuffix(detail, `"`) {
+			field := strings.TrimSuffix(strings.TrimPrefix(detail, unknownField), `"`)
+			if index := configKeyOffset(data, field); index >= 0 {
+				offset = int64(index + 1)
+			}
+		}
+	}
+	if offset <= 0 {
+		return fmt.Errorf("parse config: %w", err)
+	}
+	line, column := configLineColumn(data, offset)
+	return fmt.Errorf("parse config at line %d, column %d: %s", line, column, detail)
+}
+
+func configKeyOffset(data []byte, field string) int {
+	key, _ := json.Marshal(field)
+	for start := 0; start < len(data); {
+		match := bytes.Index(data[start:], key)
+		if match < 0 {
+			return -1
+		}
+		match += start
+		after := match + len(key)
+		for after < len(data) && (data[after] == ' ' || data[after] == '\t' || data[after] == '\r' || data[after] == '\n') {
+			after++
+		}
+		if after < len(data) && data[after] == ':' {
+			return match
+		}
+		start = match + len(key)
+	}
+	return -1
+}
+
+func configNextValueOffset(data []byte, offset int64) int64 {
+	for offset < int64(len(data)) {
+		switch data[offset] {
+		case ' ', '\t', '\r', '\n':
+			offset++
+		default:
+			return offset + 1
+		}
+	}
+	return int64(len(data))
+}
+
+func configLineColumn(data []byte, offset int64) (int, int) {
+	index := int(offset) - 1
+	if index < 0 {
+		index = 0
+	}
+	if index > len(data) {
+		index = len(data)
+	}
+	line := bytes.Count(data[:index], []byte{'\n'}) + 1
+	column := index - bytes.LastIndexByte(data[:index], '\n')
+	return line, column
 }
 
 func ValidateConfig(cfg Config) error {

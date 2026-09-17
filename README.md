@@ -87,7 +87,7 @@ Only one manual session can be active at once. A second `start` cannot replace, 
 
 ## Configuration
 
-Start with [`config.example.json`](config.example.json). Unknown fields, malformed hosts, duplicate schedule IDs, invalid timezones, and invalid intervals are rejected.
+Start with [`config.example.json`](config.example.json). Unknown fields, malformed hosts, duplicate schedule IDs, invalid timezones, and invalid intervals are rejected. Malformed JSON, unknown-field, and JSON type errors include the source line and column.
 
 ```json
 {
