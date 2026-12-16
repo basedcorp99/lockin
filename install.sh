@@ -36,9 +36,17 @@ if [ ! -e "$config" ]; then
 fi
 "$build_dir/lockin" check --config "$config"
 sudo "$build_dir/lockin" install --owner "$(id -u)" --config "$config" --notifications-bundle "$build_dir/Lockin Alerts.app"
+gui_target="/Applications/Lockin.app"
+gui_stage="/Applications/.Lockin.app.staging.$$"
+sudo rm -rf "$gui_stage"
+sudo /usr/bin/ditto "$build_dir/Lockin.app" "$gui_stage"
+sudo rm -rf "$gui_target"
+sudo mv "$gui_stage" "$gui_target"
+"/usr/bin/codesign" --verify --strict "$gui_target"
 "/usr/local/bin/lockin" reload --config "$config"
 "/usr/local/bin/lockin" status
-printf '\nConfiguration: %s\nEdit it, then run: lockin reload --config "%s"\n' "$config" "$config"
+printf '\nGUI app: %s (launch with: open -a Lockin)\n' "$gui_target"
+printf 'Configuration: %s\nEdit it in Lockin.app or your editor, then run: lockin reload --config "%s"\n' "$config" "$config"
 echo 'Native notifications remain opt-in. When ready, run: lockin alerts authorize'
 case ":$PATH:" in
     *:/usr/local/bin:*) ;;

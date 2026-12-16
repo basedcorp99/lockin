@@ -2,7 +2,7 @@
 
 <img src="assets/lockin-icon.png" alt="Lockin: silver-grey padlock on a charcoal tile" width="128" height="128">
 
-A macOS focus blocker written in Go. One JSON configuration, one CLI, and a root launchd daemon. No app window, menu bar item, browser extension, account, or external Go dependencies.
+A macOS focus blocker written in Go with an optional native SwiftUI GUI. One JSON configuration, one CLI, a native macOS app + menu bar item (`Lockin.app`), and a root launchd daemon. No browser extension, account, or external dependencies.
 
 - Manual sessions with durations such as `30s`, `90m`, or `1h30m`.
 - Blocklist or allowlist policies for DNS names, IPv4/IPv6 addresses, and CIDRs.
@@ -14,18 +14,20 @@ A macOS focus blocker written in Go. One JSON configuration, one CLI, and a root
 
 ## Install
 
-Requires **macOS 12+**, **Go 1.26+**, and **Apple's Command Line Tools** (Clang and the macOS SDK). Full Xcode is not required. The daemon uses macOS's built-in `pfctl`, `dig`, `lsof`, `dscacheutil`, and `launchctl`. A separate Go helper uses a tiny Objective-C `cgo` bridge for native notifications. Administrator authorization is required for installation; normal CLI use does not require `sudo`.
+Requires **macOS 13+** for the GUI app (**macOS 12+** for CLI/daemon), **Go 1.26+**, and **Apple's Command Line Tools** (Clang, Swift, and the macOS SDK). Full Xcode is not required. The daemon uses macOS's built-in `pfctl`, `dig`, `lsof`, `dscacheutil`, and `launchctl`. A separate Go helper uses a tiny Objective-C `cgo` bridge for native notifications, and `Lockin.app` is a zero-dependency SwiftUI app talking directly to the daemon's Unix control socket. Administrator authorization is required for installation; normal CLI and GUI use does not require `sudo`.
 
 ```sh
 brew install go  # if Go is not installed
 xcode-select --install  # if Apple's Command Line Tools/Xcode are not installed
 
-git clone https://github.com/basedcorp99/lockin-cli.git
-cd lockin-cli
+git clone https://github.com/basedcorp99/lockin.git
+cd lockin
 ./install.sh
 ```
 
-The installer builds the CLI and locally signs the background notification helper. It creates `~/.config/lockin/config.json` only if absent. Example schedules and alerts are **disabled**, so installation does not unexpectedly start a lock or request notification permission. Existing session state is preserved when reinstalling or upgrading.
+The installer builds the CLI, locally signs the background notification helper, and installs `Lockin.app` into `/Applications/Lockin.app`. It creates `~/.config/lockin/config.json` only if absent. Example schedules and alerts are **disabled**, so installation does not unexpectedly start a lock or request notification permission. Existing session state is preserved when reinstalling or upgrading.
+
+Launch the GUI with `open -a Lockin` (or from Spotlight / Applications), or use the CLI directly:
 
 Edit the configuration before starting your first session:
 
@@ -56,6 +58,17 @@ sudo ./build/lockin install --owner "$(id -u)" \
   --notifications-bundle "$PWD/build/Lockin Alerts.app"
 lockin reload
 ```
+
+## GUI (`Lockin.app`)
+
+`Lockin.app` is a native macOS SwiftUI application (main window + menu bar status item) that talks directly to `/var/run/lockin/control.sock` and edits `~/.config/lockin/config.json` (or a custom config file):
+
+- **Menu bar item:** Displays lock status and a live countdown when locked in or on an emergency break, with a popover to quick-start sessions, trigger the 3-minute emergency break, or reload config.
+- **Session dashboard:** Live countdown, progress bar, preset and custom Go duration inputs, active manual/scheduled session cards with expandable captured hosts, and one-use emergency break confirmation.
+- **Hosts & Policy editor:** Visual blocklist/allowlist switcher, bulk host add/filter, host type badges (`Domain (+www)`, `IPv4`, `IPv6`, `CIDR`), `domain_pf` toggle & exclusion controls, timezone picker, and raw JSON editor.
+- **Schedules editor:** Create, toggle, and edit weekly recurring schedules (with overnight detection) and one-time RFC3339 schedules.
+- **Alerts panel:** Live detector and macOS notification permission status, one-click permission request, and alert cadence/message settings.
+- **Validation & Sync:** Validates edits via `lockin check` before writing atomically (`0600`) and reloading into the daemon. All daemon invariants still apply (no stop/shorten/reset, reload cannot loosen active sessions).
 
 ## Commands
 
@@ -272,6 +285,7 @@ This is a focus tool, **not a security boundary against an administrator**. Root
 | --- | --- |
 | `~/.config/lockin/config.json` | Editable configuration used by `check` and `reload`. |
 | `/usr/local/bin/lockin` | Installed native executable. |
+| `/Applications/Lockin.app` | Locally signed native SwiftUI GUI and menu bar app. |
 | `/Library/LaunchDaemons/local.lockin.daemon.plist` | Root daemon, automatically restarted by launchd. |
 | `/var/db/lockin/` | Root-only session state, firewall recovery data, and `daemon.log`. |
 | `/var/run/lockin/control.sock` | Control socket accessible only to the installed owner UID and root. |
@@ -297,10 +311,11 @@ Upgrading from domain-IP blocking removes the old domain-derived PF blocks on th
 ## Development
 
 ```sh
-./build.sh                         # CLI plus signed native notification bundle
+./build.sh                         # CLI, signed notification helper, and signed Lockin.app GUI
 CGO_ENABLED=0 go build -o lockin . # CLI/daemon alone; no native compiler required
 go test -race ./...
 go vet ./...
+(cd gui && swift test)             # SwiftUI core model, validator, and IPC socket tests
 ```
 
 The implementation is split by responsibility:
@@ -311,6 +326,7 @@ The implementation is split by responsibility:
 - `firewall.go`: macOS PF, DNS resolution, hosts preservation, failure recovery.
 - `alerts.go`: bounded periodic connection snapshots, policy matching, reminder cadence, and stale-action checks.
 - `cmd/lockin-notify/`: Go notification worker and tiny Objective-C AppKit/UserNotifications bridge.
+- `gui/`: zero-dependency SwiftUI app (`LockinApp`) and unit-tested core/IPC library (`LockinCore`).
 - `main.go`, `install.go`, `notification_*.go`: CLI commands, native-helper installation, and launchd integration.
 
 Regression tests cover DST gaps/folds, overnight/overlapping schedules, reload and restart invariants, emergency-use persistence, persistence failures, network-policy intersection, preservation of unrelated hosts entries, connection parsing/matching, alert cadence/suppression, stale notification actions, and configured-duration session commits. Privileged live verification is separate from the normal test suite because it changes the machine's actual networking.
