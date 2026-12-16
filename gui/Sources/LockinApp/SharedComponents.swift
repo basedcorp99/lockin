@@ -252,6 +252,10 @@ struct ConfigSyncBar: View {
 
                         if vm.configFileMissing {
                             StatusPill(text: "File Missing", color: .orange)
+                        } else if vm.autosaveError != nil {
+                            StatusPill(text: "Not Saved", color: .red)
+                        } else if vm.hasPendingAutosave {
+                            StatusPill(text: "Saving…", color: .accentColor)
                         } else if vm.isConfigDirty {
                             StatusPill(text: "Unsaved", color: .accentColor)
                         } else if vm.differsFromDaemonConfig {
@@ -261,12 +265,17 @@ struct ConfigSyncBar: View {
                         }
                     }
 
-                    if let loadErr = vm.configLoadError {
+                    if let saveErr = vm.autosaveError {
+                        Text(saveErr)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    } else if let loadErr = vm.configLoadError {
                         Text(loadErr)
                             .font(.caption2)
                             .foregroundStyle(.red)
                     } else if vm.isLockedIn {
-                        Text("Active lock-in: reload adds new blocklist hosts immediately; removals & mode changes apply to future sessions.")
+                        Text("Active lock-in: changes save automatically; new blocklist hosts apply immediately; removals & mode changes apply to future sessions.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -280,7 +289,7 @@ struct ConfigSyncBar: View {
                         .disabled(vm.configURL == LockinPaths.defaultConfigURL)
                     Divider()
                     Button("Reload from Disk") { vm.loadConfigFromDisk(silent: false) }
-                    Button("Discard Unsaved Edits") { vm.discardDraftChanges() }
+                    Button("Revert to Saved") { vm.discardDraftChanges() }
                         .disabled(!vm.isConfigDirty)
                     Divider()
                     Button("View / Edit Raw JSON…") { showingRawJSON = true }
@@ -297,23 +306,15 @@ struct ConfigSyncBar: View {
                     }
                 }
 
-                Button("Check") {
-                    Task { await vm.checkDraftConfig() }
-                }
-                .disabled(vm.isBusy)
-
-                Button {
-                    Task { await vm.saveAndReloadConfig() }
-                } label: {
-                    if vm.isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("Save & Reload")
+                if vm.isSavingConfig {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if vm.autosaveError != nil {
+                    Button("Retry") {
+                        Task { await vm.saveAndReloadConfig() }
                     }
+                    .disabled(!vm.draftValidationIssues.isEmpty || !vm.daemonConnected)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(vm.isBusy || !vm.draftValidationIssues.isEmpty || !vm.daemonConnected)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
@@ -359,7 +360,7 @@ struct RawJSONSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Configuration JSON")
                         .font(.headline)
-                    Text("Edit raw JSON directly. Applying updates the draft; click Save & Reload to persist and send to daemon.")
+                    Text("Edit raw JSON directly. Applying saves the file and reloads the daemon automatically.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -388,7 +389,7 @@ struct RawJSONSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Apply to Draft") {
+                Button("Apply") {
                     if let err = vm.applyRawJSON(text) {
                         parseError = err
                     } else {

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import SwiftUI
 import AppKit
 import LockinCore
@@ -60,6 +61,14 @@ public final class LockinViewModel: ObservableObject {
     @Published public var draftConfig: LockinConfig = ConfigFileStore.defaultConfig()
     @Published public var savedDiskConfig: LockinConfig?
 
+    // MARK: - Autosave State
+    @Published public private(set) var isSavingConfig: Bool = false
+    @Published public private(set) var autosaveError: String?
+
+    private var autosaveCancellable: AnyCancellable?
+    private var autosaveQueued: Bool = false
+    private static let autosaveDelay: TimeInterval = 0.8
+
     private let client = DaemonClient()
     private var clockOffset: TimeInterval = 0
     private var tickTimer: Timer?
@@ -78,6 +87,7 @@ public final class LockinViewModel: ObservableObject {
         }
         loadConfigFromDisk(silent: true)
         startTimers()
+        startAutosave()
         Task {
             await refreshStatus(includeNativePermission: true)
         }
@@ -260,6 +270,7 @@ public final class LockinViewModel: ObservableObject {
     }
 
     private func applyDaemonResponse(_ response: DaemonResponse) {
+        let wasDisconnected = !self.daemonConnected
         self.daemonConnected = true
         self.daemonError = nil
         self.enforcementError = response.enforcementError?.isEmpty == false ? response.enforcementError : nil
@@ -273,6 +284,11 @@ public final class LockinViewModel: ObservableObject {
         if configFileMissing && savedDiskConfig == nil && !hasSeededDraftFromDaemon {
             self.draftConfig = response.state.config
             self.hasSeededDraftFromDaemon = true
+        }
+
+        // Edits made while the daemon was unreachable are saved once it comes back.
+        if wasDisconnected && isConfigDirty && autosaveError == nil {
+            Task { await autosaveIfNeeded() }
         }
     }
 
@@ -399,6 +415,7 @@ public final class LockinViewModel: ObservableObject {
     public func discardDraftChanges() {
         if let saved = savedDiskConfig {
             self.draftConfig = saved
+            self.autosaveError = nil
             showBanner(.info, "Reverted unsaved edits.")
         } else if let daemonCfg = daemonState?.config {
             self.draftConfig = daemonCfg
@@ -406,46 +423,53 @@ public final class LockinViewModel: ObservableObject {
         }
     }
 
-    public func checkDraftConfig() async {
-        let issues = LockinValidator.validateConfig(draftConfig)
-        if let first = issues.first {
-            showBanner(.error, "Validation failed: \(first)")
+    /// Debounces edits to `draftConfig`, then validates, writes, and reloads automatically.
+    private func startAutosave() {
+        autosaveCancellable = $draftConfig
+            .removeDuplicates()
+            .dropFirst()
+            .debounce(for: .seconds(Self.autosaveDelay), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.autosaveIfNeeded()
+                }
+            }
+    }
+
+    /// True while an edit is waiting for the debounce or being written.
+    public var hasPendingAutosave: Bool {
+        isSavingConfig || (isConfigDirty && draftValidationIssues.isEmpty && autosaveError == nil && daemonConnected)
+    }
+
+    public func autosaveIfNeeded() async {
+        guard isConfigDirty else {
+            autosaveError = nil
             return
         }
-
-        let cfg = sanitizedConfig(draftConfig)
-        let client = self.client
-        isBusy = true
-        defer { isBusy = false }
-
-        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-            Result {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("lockin-check-\(UUID().uuidString).json")
-                defer { try? FileManager.default.removeItem(at: tmp) }
-                try ConfigFileStore.save(cfg, to: tmp)
-                try client.checkConfigFile(at: tmp)
-            }
-        }.value
-
-        switch result {
-        case .success:
-            showBanner(.success, "Configuration is valid.")
-        case .failure(let error):
-            showBanner(.error, error.localizedDescription)
+        // Incomplete edits (e.g. a half-typed timezone) are shown inline and saved once valid.
+        guard draftValidationIssues.isEmpty, daemonConnected, configLoadError == nil else { return }
+        if isSavingConfig {
+            autosaveQueued = true
+            return
+        }
+        await saveAndReloadConfig()
+        if autosaveQueued {
+            autosaveQueued = false
+            await autosaveIfNeeded()
         }
     }
 
     public func saveAndReloadConfig() async {
-        let cfg = sanitizedConfig(draftConfig)
+        let original = draftConfig
+        let cfg = sanitizedConfig(original)
         let issues = LockinValidator.validateConfig(cfg)
         if let first = issues.first {
-            showBanner(.error, "Cannot save: \(first)")
+            autosaveError = first
             return
         }
 
-        isBusy = true
-        defer { isBusy = false }
+        isSavingConfig = true
+        defer { isSavingConfig = false }
 
         let url = self.configURL
         let client = self.client
@@ -472,18 +496,21 @@ public final class LockinViewModel: ObservableObject {
         case .success(let (savedCfg, response)):
             self.configFileMissing = false
             self.configLoadError = nil
+            self.autosaveError = nil
             self.savedDiskConfig = savedCfg
-            self.draftConfig = savedCfg
+            // Only adopt the normalized copy if the user hasn't kept editing meanwhile.
+            if self.draftConfig == original {
+                self.draftConfig = savedCfg
+            } else {
+                autosaveQueued = true
+            }
             applyDaemonResponse(response)
             if let enf = response.enforcementError, !enf.isEmpty {
-                showBanner(.warning, "Saved & reloaded, but enforcement reported: \(enf)")
-            } else if !response.state.sessions.isEmpty {
-                showBanner(.success, "Configuration saved and reloaded. Session deadlines and break usage preserved.")
-            } else {
-                showBanner(.success, "Configuration saved and reloaded.")
+                showBanner(.warning, "Saved, but enforcement reported: \(enf)")
             }
         case .failure(let error):
-            showBanner(.error, error.localizedDescription)
+            self.autosaveError = error.localizedDescription
+            showBanner(.error, "Couldn't save config: \(error.localizedDescription)")
         }
     }
 

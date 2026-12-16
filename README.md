@@ -68,7 +68,7 @@ lockin reload
 - **Hosts & Policy editor:** Visual blocklist/allowlist switcher, bulk host add/filter, host type badges (`Domain (+www)`, `IPv4`, `IPv6`, `CIDR`), `domain_pf` toggle & exclusion controls, timezone picker, and raw JSON editor.
 - **Schedules editor:** Create, toggle, and edit weekly recurring schedules (with overnight detection) and one-time RFC3339 schedules.
 - **Alerts panel:** Live detector and macOS notification permission status, one-click permission request, and alert cadence/message settings.
-- **Validation & Sync:** Validates edits via `lockin check` before writing atomically (`0600`) and reloading into the daemon. All daemon invariants still apply (no stop/shorten/reset, reload cannot loosen active sessions).
+- **Autosave:** Edits save automatically (debounced, no Save button). Each change is validated via `lockin check` before writing atomically (`0600`) and reloading into the daemon. All daemon invariants still apply (no stop/shorten/reset, reload cannot loosen active sessions).
 
 ## Commands
 
