@@ -130,9 +130,24 @@ func install(args []string) error {
 		if _, err = command("/bin/launchctl", "bootout", "system/"+label); err != nil {
 			return err
 		}
+		// bootout returns before launchd finishes tearing the job down; bootstrapping
+		// too early fails with "Bootstrap failed: 5: Input/output error".
+		unloadDeadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(unloadDeadline) {
+			if _, e := command("/bin/launchctl", "print", "system/"+label); e != nil {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
 	}
-	if _, err = command("/bin/launchctl", "bootstrap", "system", launchPath); err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		if _, err = command("/bin/launchctl", "bootstrap", "system", launchPath); err == nil {
+			break
+		}
+		if attempt == 5 {
+			return err
+		}
+		time.Sleep(time.Duration(attempt) * time.Second)
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	for {
